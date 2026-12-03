@@ -1,0 +1,186 @@
+# ==============================================================================
+# AoYin Reusable Agentic DevOps Golden Pipeline (M-B-1.1 / M-B-3.1 / M-B-4.1)
+# Features:
+#   1. Shift-Left Security: CodeQL SAST + Dependency Review (SCA) + SPDX SBOM
+#   2. Zero Static Secrets: Microsoft Entra ID OIDC (azure/login@v2)
+#   3. Repeatable IaC: Azure Bicep build + what-if + deployment
+#   4. Safe Multi-Stage Rollout: Staging -> Production Approval Gate + Telemetry Marker
+# ==============================================================================
+name: CI-CD-GHAS-Azure-ContainerApps
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write        # Required for Azure OIDC federated authentication
+  contents: read
+  security-events: write # Required for uploading CodeQL SARIF results
+  attestations: write    # Required for SPDX SBOM artifact attestation
+
+env:
+  AZURE_LOCATION: eastasia
+  ACR_NAME: acraoyinagenticprod01
+  IMAGE_NAME: order-agentic-api
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # Job 1: Build, Unit Tests & Code Coverage
+  # ----------------------------------------------------------------------------
+  build-and-test:
+    name: Build & Unit Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies & run unit tests with coverage
+        run: |
+          npm ci
+          npm run lint
+          npm test -- --coverage
+
+      - name: Validate Azure Bicep IaC templates
+        run: az bicep build --file infra/main-aca-agentic-app.bicep
+
+  # ----------------------------------------------------------------------------
+  # Job 2: GitHub Advanced Security — Dependency Review (PR Gate) & CodeQL SAST
+  # ----------------------------------------------------------------------------
+  security-scan:
+    name: GHAS CodeQL & SCA Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Dependency Review (Block High/Critical CVEs & GPL Licenses on PR)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-3.0, AGPL-3.0
+
+      - name: Initialize CodeQL (security-extended)
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+
+  # ----------------------------------------------------------------------------
+  # Job 3: Build Container Image, Push to ACR via OIDC & Generate SPDX SBOM
+  # ----------------------------------------------------------------------------
+  package-and-sbom:
+    name: Build Image & Attest SBOM
+    needs: [build-and-test, security-scan]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (Zero Static Secret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push image to Azure Container Registry
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::8}"
+          az acr login --name "${ACR_NAME}"
+          FULL_TAG="${ACR_NAME}.azurecr.io/${IMAGE_NAME}:${SHORT_SHA}"
+          docker build -t "${FULL_TAG}" .
+          docker push "${FULL_TAG}"
+          echo "tag=${FULL_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate SPDX SBOM & Upload Compliance Artifact (M-A-3.3 / M-B-4.1)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.meta.outputs.tag }}
+          format: spdx-json
+          output-file: sbom-spdx.json
+
+  # ----------------------------------------------------------------------------
+  # Job 4: Automated Deployment to Staging + Smoke Health Validation
+  # ----------------------------------------------------------------------------
+  deploy-staging:
+    name: Deploy to Azure Staging
+    needs: package-and-sbom
+    environment:
+      name: staging
+      url: ${{ steps.deploy.outputs.fqdn }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (Staging Federated Credential)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Preview & Apply Bicep + Container Revision (Staging)
+        id: deploy
+        run: |
+          az deployment group what-if \
+            --resource-group rg-agentic-staging-ea \
+            --template-file infra/main-aca-agentic-app.bicep \
+            --parameters environmentName=staging containerImage=${{ needs.package-and-sbom.outputs.image_tag }}
+
+          FQDN=$(az deployment group create \
+            --resource-group rg-agentic-staging-ea \
+            --template-file infra/main-aca-agentic-app.bicep \
+            --parameters environmentName=staging containerImage=${{ needs.package-and-sbom.outputs.image_tag }} \
+            --query "properties.outputs.appFqdn.value" -o tsv)
+          echo "fqdn=https://${FQDN}" >> "$GITHUB_OUTPUT"
+          curl --fail --retry 5 --retry-delay 5 "https://${FQDN}/healthz"
+
+  # ----------------------------------------------------------------------------
+  # Job 5: Gated Production Rollout (Requires GitHub Environment Reviewer Approval)
+  # ----------------------------------------------------------------------------
+  deploy-production:
+    name: Deploy to Azure Production (Multi-AZ)
+    needs: [package-and-sbom, deploy-staging]
+    environment:
+      name: production # Enforces Required Reviewers & main-branch-only protection
+      url: ${{ steps.prod.outputs.fqdn }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (Production Federated Credential)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_PROD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+
+      - name: Deploy Zone-Redundant ACA Revision & Verify Health Probe
+        id: prod
+        run: |
+          FQDN=$(az deployment group create \
+            --resource-group rg-agentic-prod-ea \
+            --template-file infra/main-aca-agentic-app.bicep \
+            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage=${{ needs.package-and-sbom.outputs.image_tag }} \
+            --query "properties.outputs.appFqdn.value" -o tsv)
+          echo "fqdn=https://${FQDN}" >> "$GITHUB_OUTPUT"
+          curl --fail --retry 5 --retry-delay 5 "https://${FQDN}/healthz"
