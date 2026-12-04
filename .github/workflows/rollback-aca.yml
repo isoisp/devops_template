@@ -43,17 +43,22 @@ jobs:
         id: rollback
         env:
           CONTAINER_IMAGE: ${{ inputs.containerImage }}
+          INFRASTRUCTURE_SUBNET_ID: ${{ vars.AZURE_PROD_INFRASTRUCTURE_SUBNET_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "${INFRASTRUCTURE_SUBNET_ID}" ]]; then
+            echo "Set repository variable AZURE_PROD_INFRASTRUCTURE_SUBNET_ID. Production zone redundancy requires an existing subnet delegated to Microsoft.App/environments."
+            exit 1
+          fi
           az deployment group what-if \
             --resource-group rg-agentic-prod-ea \
             --template-file infra/bicep/main.bicep \
-            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE"
+            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE" infrastructureSubnetId="$INFRASTRUCTURE_SUBNET_ID"
 
           fqdn="$(az deployment group create \
             --resource-group rg-agentic-prod-ea \
             --template-file infra/bicep/main.bicep \
-            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE" \
+            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE" infrastructureSubnetId="$INFRASTRUCTURE_SUBNET_ID" \
             --query "properties.outputs.appFqdn.value" -o tsv)"
           echo "fqdn=https://${fqdn}" >> "$GITHUB_OUTPUT"
           curl --fail --retry 5 --retry-delay 5 "https://${fqdn}/healthz"

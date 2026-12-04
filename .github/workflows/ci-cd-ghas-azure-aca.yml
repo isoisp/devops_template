@@ -18,13 +18,15 @@ on:
 permissions:
   id-token: write        # Required for Azure OIDC federated authentication
   contents: read
+  pull-requests: read    # Required by dependency-review-action on private repositories
   security-events: write # Required for uploading CodeQL SARIF results
   attestations: write    # Required for SPDX SBOM artifact attestation
 
 env:
   AZURE_LOCATION: eastasia
-  ACR_NAME: acraoyinagenticprod01
-  IMAGE_NAME: order-agentic-api
+  # Consumer repository variables. There is no usable default registry in this sample.
+  ACR_NAME: ${{ vars.ACR_NAME }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
 
 jobs:
   # ----------------------------------------------------------------------------
@@ -73,6 +75,7 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: javascript-typescript
+          build-mode: none
           queries: security-extended
 
       - name: Perform CodeQL Analysis
@@ -102,6 +105,11 @@ jobs:
       - name: Build and push image to Azure Container Registry
         id: meta
         run: |
+          set -euo pipefail
+          if [[ -z "${ACR_NAME}" || -z "${IMAGE_NAME}" ]]; then
+            echo "Set repository variables ACR_NAME and IMAGE_NAME. This sample has no default registry."
+            exit 1
+          fi
           SHORT_SHA="${GITHUB_SHA::8}"
           az acr login --name "${ACR_NAME}"
           FULL_TAG="${ACR_NAME}.azurecr.io/${IMAGE_NAME}:${SHORT_SHA}"
@@ -176,11 +184,19 @@ jobs:
 
       - name: Deploy Zone-Redundant ACA Revision & Verify Health Probe
         id: prod
+        env:
+          CONTAINER_IMAGE: ${{ needs.package-and-sbom.outputs.image_tag }}
+          INFRASTRUCTURE_SUBNET_ID: ${{ vars.AZURE_PROD_INFRASTRUCTURE_SUBNET_ID }}
         run: |
+          set -euo pipefail
+          if [[ -z "${INFRASTRUCTURE_SUBNET_ID}" ]]; then
+            echo "Set repository variable AZURE_PROD_INFRASTRUCTURE_SUBNET_ID. Production zone redundancy requires an existing subnet delegated to Microsoft.App/environments."
+            exit 1
+          fi
           FQDN=$(az deployment group create \
             --resource-group rg-agentic-prod-ea \
             --template-file infra/bicep/main.bicep \
-            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage=${{ needs.package-and-sbom.outputs.image_tag }} \
+            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE" infrastructureSubnetId="$INFRASTRUCTURE_SUBNET_ID" \
             --query "properties.outputs.appFqdn.value" -o tsv)
           echo "fqdn=https://${FQDN}" >> "$GITHUB_OUTPUT"
           curl --fail --retry 5 --retry-delay 5 "https://${FQDN}/healthz"

@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | 配合哪些工作流 | `ci-cd-ghas-azure-aca.yml`、`rollback-aca.yml`，以及 IaC 的 `what-if` | `deploy-terraform.yml`，以及 IaC 的 `plan` |
 | 名称后缀 | Bicep `uniqueString` | 同一组输入的 13 位 SHA-1 |
-| 生产可用区冗余 | `zoneRedundant` 默认为 true。没有子网参数。 | 同样默认为 true，并且**必须**提供 `infrastructureSubnetId`。提供程序 4.78.0 会拒绝没有子网的可用区冗余。本栈不创建虚拟网络。 |
+| 生产可用区冗余 | `zoneRedundant` 默认为 true，此时必须提供 `infrastructureSubnetId`。子网要事先委托给 `Microsoft.App/environments`。本模板不创建虚拟网络。 | 同样默认为 true，并且**必须**提供 `infrastructureSubnetId`。提供程序 4.78.0 会拒绝没有子网的可用区冗余。本栈不创建虚拟网络。 |
 | 状态 | Azure 部署历史 | 仓库里没有提交 backend。重复 apply 之前要自己加上。 |
 | 示例输入 | `infra/bicep/main.bicepparam` | `infra/terraform/terraform.tfvars.example` |
 
@@ -37,14 +37,14 @@
 
 本样例没有应用源码。`ci-cd-ghas-azure-aca.yml` 假定消费者仓库根目录已经有：
 
-- 带 `package.json` 的 Node.js 应用（`npm ci`、`npm run lint`、`npm test`）
+- 带 `package.json` 和 `package-lock.json` 的 Node.js 应用（工作流执行 `npm ci`、`npm run lint`、`npm test`，并用 `cache: npm`）
 - 一个 Dockerfile
 
 不要为了让 `npm ci` 通过而把这些文件加到本目录。CodeQL、密钥扫描、IaC 工作流、Terraform 部署和回滚都不需要它们。
 
 ## 4. 初始化 GitHub 仓库
 
-需要已登录 GitHub Enterprise 的 `gh`。
+需要已登录 GitHub Enterprise 的 `gh`。先改 `.github/CODEOWNERS`，再跑脚本。脚本会打开代码所有者评审；占位团队不存在时，拉取请求无法合并。
 
 ```powershell
 .\bootstrap-github-enterprise-repo.ps1 -Org "aoyin-enterprise" -Repo "order-agentic-api" -ApproverUserId 12345678
@@ -65,6 +65,9 @@
 | `AZURE_SUBSCRIPTION_ID` | dev 和 staging |
 | `AZURE_PROD_CLIENT_ID` | production |
 | `AZURE_PROD_SUBSCRIPTION_ID` | production |
+| `AZURE_PROD_INFRASTRUCTURE_SUBNET_ID` | 生产 Bicep 部署和回滚。已有子网的资源 ID，且已委托给 `Microsoft.App/environments` |
+| `ACR_NAME` | 黄金路径推送镜像时使用的注册表名称，不含域名 |
+| `IMAGE_NAME` | 黄金路径里的镜像仓库名，例如 `order-agentic-api` |
 
 不要在仓库或 tfvars 里保存 `AZURE_CREDENTIALS`、客户端机密或连接字符串。
 
@@ -76,7 +79,7 @@
 | staging | `rg-agentic-staging-ea` | `staging` |
 | prod | `rg-agentic-prod-ea` | `production`（需审批） |
 
-联合凭据必须信任本仓库的 `main` 分支（`repo:<org>/<repo>:ref:refs/heads/main`）。生产 Terraform 还要在工作流输入里提供已有子网 ID。
+联合凭据必须信任本仓库的 `main` 分支（`repo:<org>/<repo>:ref:refs/heads/main`）。生产 Bicep 读取变量 `AZURE_PROD_INFRASTRUCTURE_SUBNET_ID`。生产 Terraform 在工作流输入 `infrastructureSubnetId` 里要同一类子网 ID。样例里没有默认注册表，不设置 `ACR_NAME` 和 `IMAGE_NAME` 时，镜像作业会在登录前失败。
 
 ## 6. 工作流
 
@@ -88,15 +91,15 @@
 
 1. **Build & Unit Test** — Node 22，`npm ci`、lint、test，然后对 `infra/bicep/main.bicep` 执行 `az bicep build`。
 2. **GHAS CodeQL & SCA Gate** — 拉取请求上做依赖审查（高危以及 GPL-3.0/AGPL-3.0 会失败），并对 `javascript-typescript` 跑 CodeQL。
-3. **Build Image & Attest SBOM** — 只在 `main` 上运行，拉取请求不跑。OIDC 登录，`docker build` 并推到 ACR，生成 SPDX SBOM。需要 Dockerfile。
+3. **Build Image & Attest SBOM** — 只在 `main` 上运行，拉取请求不跑。OIDC 登录，`docker build` 并推到 `ACR_NAME` 指定的注册表，生成 SPDX SBOM。需要 Dockerfile，以及变量 `ACR_NAME`、`IMAGE_NAME`。
 4. **Deploy to Azure Staging** — Bicep what-if，然后创建，再 `curl /healthz`。GitHub 环境 `staging`。资源组 `rg-agentic-staging-ea`。
-5. **Deploy to Azure Production (Multi-AZ)** — 依赖 staging 作业。GitHub 环境 `production`。资源组 `rg-agentic-prod-ea`，参数为 `environmentName=prod`、`zoneRedundant=true`、`minReplicas=2`，然后 `curl /healthz`。
+5. **Deploy to Azure Production (Multi-AZ)** — 依赖 staging 作业。GitHub 环境 `production`。资源组 `rg-agentic-prod-ea`，参数为 `environmentName=prod`、`zoneRedundant=true`、`minReplicas=2`，以及变量 `AZURE_PROD_INFRASTRUCTURE_SUBNET_ID` 传入的 `infrastructureSubnetId`，然后 `curl /healthz`。
 
 ### CodeQL
 
 文件：`.github/workflows/codeql.yml`
 
-推送和对 `main` 的拉取请求。没有输入。矩阵：`actions`、`javascript-typescript`、`python`，全部 `build-mode: none`。这是额外门禁，不会从黄金路径里删掉 CodeQL。
+推送和对 `main` 的拉取请求。没有输入。矩阵：`actions`、`javascript-typescript`、`python`，全部 `build-mode: none`。这是额外门禁，不会从黄金路径里删掉 CodeQL。仓库里没有 `.py` 文件时，`Analyze (python)` 跳过扫描并成功；有 Python 源码时会扫描。作业名不变。
 
 ### 密钥扫描
 
@@ -119,10 +122,10 @@
 | `containerImage` | 是 | 只用于渲染预览的镜像引用 |
 | `workloadName` | 是 | 默认 `agenticapi` |
 | `resourceGroupName` | 否 | 留空则使用 `rg-agentic-<env>-ea` |
-| `infrastructureSubnetId` | 生产 `plan` 时必填 | 已有子网的资源 ID |
+| `infrastructureSubnetId` | 生产 `plan` 和生产 `what-if` 时必填 | 已有子网的资源 ID |
 | `location` | 否 | 留空则使用资源组所在区域 |
 
-`prod` 使用 GitHub 环境 `production` 和生产 OIDC 变量。`dev` 和 `staging` 使用环境 `staging` 和非生产变量。生产 Terraform plan 在子网 ID 为空时会直接失败。
+`prod` 使用 GitHub 环境 `production` 和生产 OIDC 变量。`dev` 和 `staging` 使用环境 `staging` 和非生产变量。生产 `plan` 和生产 `what-if` 在子网 ID 为空时会直接失败。
 
 ### Deploy Terraform ACA
 
@@ -150,7 +153,7 @@
 | --- | --- | --- |
 | `containerImage` | 是 | 要恢复的上一个镜像标签 |
 
-必须先通过 GitHub 环境 `production` 的审批。作业用生产 OIDC 登录，做 Bicep what-if，再通过 `infra/bicep/main.bicep` 重新部署，参数为 `environmentName=prod`、`zoneRedundant=true`、`minReplicas=2`，然后 `curl /healthz`。这是标准变更回退：回到同一架构的上一个修订，不是新设计。
+必须先通过 GitHub 环境 `production` 的审批。作业用生产 OIDC 登录，做 Bicep what-if，再通过 `infra/bicep/main.bicep` 重新部署，参数为 `environmentName=prod`、`zoneRedundant=true`、`minReplicas=2`，子网来自变量 `AZURE_PROD_INFRASTRUCTURE_SUBNET_ID`，然后 `curl /healthz`。这是标准变更回退：回到同一架构的上一个修订，不是新设计。
 
 ## 7. 本地校验
 
@@ -191,7 +194,7 @@ terraform validate
 - 如果 `az bicep build` 写出了 `infra/bicep/main.json`，不要提交。它是生成文件，已被 gitignore。
 - 不要在本样例目录里 apply。
 - 不要把 Bicep 和 Terraform 部署进同一个资源组。
-- 不要在没有已有子网 ID 的情况下跑生产 Terraform。生产默认开启可用区冗余，提供程序没有子网就不会设置该标志。
+- 不要在没有已有子网 ID 的情况下跑生产 Bicep 或生产 Terraform。生产默认开启可用区冗余。Bicep 用变量 `AZURE_PROD_INFRASTRUCTURE_SUBNET_ID`，Terraform 用工作流输入 `infrastructureSubnetId`。子网必须已经委托给 `Microsoft.App/environments`。两套模板都不创建虚拟网络。
 - 不要把 `@aoyin-enterprise/platform-owners` 当成真实所有者。请替换它。
 
 ## 10. 各文件对应的实践文档

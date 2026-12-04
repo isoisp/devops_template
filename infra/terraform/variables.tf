@@ -40,7 +40,7 @@ variable "infrastructureSubnetId" {
   validation {
     condition = (
       var.infrastructureSubnetId == null ||
-      can(regex("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft.Network/virtualNetworks/[^/]+/subnets/[^/]+$", var.infrastructureSubnetId))
+      can(regex("^(?i)/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Network/virtualNetworks/[^/]+/subnets/[^/]+$", var.infrastructureSubnetId))
     )
     error_message = "infrastructureSubnetId must be an Azure subnet resource ID."
   }

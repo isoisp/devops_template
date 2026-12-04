@@ -87,8 +87,10 @@ resource "azurerm_container_app_environment" "app" {
   logs_destination           = "log-analytics"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.app.id
   infrastructure_subnet_id   = var.infrastructureSubnetId
-  zone_redundancy_enabled    = local.zone_redundant
-  tags                       = local.tags
+  // false is the provider default. Leave it unset unless redundancy is on, because
+  // azurerm 4.78 requires infrastructure_subnet_id whenever this argument is set.
+  zone_redundancy_enabled = local.zone_redundant ? true : null
+  tags                    = local.tags
 }
 
 # 5. Container App: external 8080, /healthz, /readyz, HTTP scale, user-assigned identity

@@ -31,9 +31,9 @@
 | `maxReplicas` | `maxReplicas` | 否 |
 | `tags` | `tags` | 否 |
 | `resourceGroupName` | 部署时的资源组 | 是 |
-| `infrastructureSubnetId` | 无 | 开启可用区冗余时必填 |
+| `infrastructureSubnetId` | `infrastructureSubnetId` | 开启可用区冗余时必填 |
 
-之所以有 `infrastructureSubnetId`，是因为 Azure 会拒绝没有子网的可用区冗余 Container Apps 环境，提供程序 `4.78.0` 也强制了这一点（`zone_redundancy_enabled` 与 `infrastructure_subnet_id` 为 `RequiredWith`）。Bicep 样例设置 `zoneRedundant` 时不创建网络。任何要开可用区的环境（包括生产默认值）都要传入已有子网。本模块不创建虚拟网络。
+之所以有 `infrastructureSubnetId`，是因为 Azure 会拒绝没有子网的可用区冗余 Container Apps 环境，提供程序 `4.78.0` 也强制了这一点（`zone_redundancy_enabled` 与 `infrastructure_subnet_id` 为 `RequiredWith`）。Bicep 用同一个参数，同样不创建网络。任何要开可用区的环境（包括生产默认值）都要传入已有子网，并且该子网已委托给 `Microsoft.App/environments`。未开启可用区时，Terraform 不设置 `zone_redundancy_enabled`，因此 dev 和 staging 可以不带子网。
 
 复制 `terraform.tfvars.example` 使用。里面只有占位符。
 

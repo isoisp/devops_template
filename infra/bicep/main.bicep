@@ -17,6 +17,9 @@ param location string = resourceGroup().location
 @description('Enable multi-availability-zone redundancy for production resiliency')
 param zoneRedundant bool = (environmentName == 'prod')
 
+@description('Existing subnet resource ID. Required when zoneRedundant is true. Delegate the subnet to Microsoft.App/environments before deploy. This template does not create a virtual network.')
+param infrastructureSubnetId string = ''
+
 @description('Container image pushed by GitHub Actions')
 param containerImage string
 
@@ -90,16 +93,22 @@ resource acaEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: 'cae-${workloadName}-${environmentName}'
   location: location
   tags: tags
-  properties: {
-    zoneRedundant: zoneRedundant
-    appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsConfiguration: {
-        customerId: logAnalytics.properties.customerId
-        sharedKey: logAnalytics.listKeys().primarySharedKey
-      }
-    }
-  }
+  properties: zoneRedundant && empty(infrastructureSubnetId)
+    ? fail('zoneRedundant requires infrastructureSubnetId. Pass an existing subnet delegated to Microsoft.App/environments.')
+    : union({
+        zoneRedundant: zoneRedundant
+        appLogsConfiguration: {
+          destination: 'log-analytics'
+          logAnalyticsConfiguration: {
+            customerId: logAnalytics.properties.customerId
+            sharedKey: logAnalytics.listKeys().primarySharedKey
+          }
+        }
+      }, empty(infrastructureSubnetId) ? {} : {
+        vnetConfiguration: {
+          infrastructureSubnetId: infrastructureSubnetId
+        }
+      })
 }
 
 // 5. Azure Container App with Health Probes & HTTP Auto-Scaling

@@ -18,7 +18,7 @@
 
 名称后缀是 Bicep `uniqueString(resourceGroup().id, workloadName, environmentName)`。Terraform 对同一组输入做 13 位 SHA-1。两个后缀不相等，所以两套栈的资源名对不上。
 
-Bicep 设置 `zoneRedundant` 时没有子网参数。Terraform 提供程序在设置可用区冗余之前要求 `infrastructureSubnetId`。这个差别只在 Terraform 一侧。
+`zoneRedundant` 为 true 时必须传入 `infrastructureSubnetId`。子网要事先委托给 `Microsoft.App/environments`。本模板不创建虚拟网络。可用区环境在创建时就要带上子网，事后不能补。Terraform 用同一个变量名，并额外受提供程序 `4.78.0` 的约束。
 
 ## 参数
 
@@ -33,9 +33,9 @@ Bicep 设置 `zoneRedundant` 时没有子网参数。Terraform 提供程序在�
 | `maxReplicas` | `maxReplicas` | 否 |
 | `tags` | `tags` | 否 |
 | 部署时的资源组 | `resourceGroupName` | 部署时必填（`--resource-group`） |
-| 无 | `infrastructureSubnetId` | 仅 Terraform，且仅在开启可用区冗余时 |
+| `infrastructureSubnetId` | `infrastructureSubnetId` | 开启可用区冗余时必填。默认空字符串 |
 
-`main.bicepparam` 是提交在仓库里的示例。它设置了 `environmentName`、`workloadName` 和一个占位的 `containerImage`。里面没有密钥，也没有订阅 ID。
+`main.bicepparam` 是提交在仓库里的示例。它设置了 `environmentName=dev`、`workloadName` 和一个占位的 `containerImage`。dev 默认不开可用区冗余，所以示例不写子网。里面没有密钥，也没有订阅 ID。
 
 ## OIDC
 

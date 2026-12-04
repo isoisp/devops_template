@@ -41,7 +41,7 @@ on:
         default: ""
         type: string
       infrastructureSubnetId:
-        description: Existing subnet ID. Required for a prod Terraform plan (zone redundancy).
+        description: Existing subnet ID. Required for a prod Terraform plan and a prod Bicep what-if.
         required: false
         default: ""
         type: string
@@ -123,6 +123,7 @@ jobs:
           WORKLOAD_NAME: ${{ inputs.workloadName }}
           CONTAINER_IMAGE: ${{ inputs.containerImage }}
           RESOURCE_GROUP_INPUT: ${{ inputs.resourceGroupName }}
+          INFRASTRUCTURE_SUBNET_ID: ${{ inputs.infrastructureSubnetId }}
         run: |
           set -euo pipefail
           case "$ENVIRONMENT_NAME" in
@@ -135,7 +136,11 @@ jobs:
           if [[ -z "$rg" ]]; then rg="$default_rg"; fi
           params=(environmentName="$ENVIRONMENT_NAME" workloadName="$WORKLOAD_NAME" containerImage="$CONTAINER_IMAGE")
           if [[ "$ENVIRONMENT_NAME" == "prod" ]]; then
-            params+=(zoneRedundant=true minReplicas=2)
+            if [[ -z "$INFRASTRUCTURE_SUBNET_ID" ]]; then
+              echo "Prod defaults to zone redundant and requires infrastructureSubnetId."
+              exit 1
+            fi
+            params+=(zoneRedundant=true minReplicas=2 infrastructureSubnetId="$INFRASTRUCTURE_SUBNET_ID")
           fi
           az deployment group what-if \
             --resource-group "$rg" \
