@@ -4,7 +4,7 @@
 
 ## 1. 拷贝到目标仓库
 
-把 `devops_and_copilot_ip_samples` 的**内容**拷到消费者仓库根目录，下面这些路径才能保持有效：
+把本仓库的**内容**拷到消费者仓库根目录，下面这些路径才能保持有效：
 
 - `infra/bicep/main.bicep`
 - `infra/terraform/`
