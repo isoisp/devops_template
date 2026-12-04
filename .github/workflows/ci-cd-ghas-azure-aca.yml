@@ -50,7 +50,7 @@ jobs:
           npm test -- --coverage
 
       - name: Validate Azure Bicep IaC templates
-        run: az bicep build --file infra/main-aca-agentic-app.bicep
+        run: az bicep build --file infra/bicep/main.bicep
 
   # ----------------------------------------------------------------------------
   # Job 2: GitHub Advanced Security — Dependency Review (PR Gate) & CodeQL SAST
@@ -142,12 +142,12 @@ jobs:
         run: |
           az deployment group what-if \
             --resource-group rg-agentic-staging-ea \
-            --template-file infra/main-aca-agentic-app.bicep \
+            --template-file infra/bicep/main.bicep \
             --parameters environmentName=staging containerImage=${{ needs.package-and-sbom.outputs.image_tag }}
 
           FQDN=$(az deployment group create \
             --resource-group rg-agentic-staging-ea \
-            --template-file infra/main-aca-agentic-app.bicep \
+            --template-file infra/bicep/main.bicep \
             --parameters environmentName=staging containerImage=${{ needs.package-and-sbom.outputs.image_tag }} \
             --query "properties.outputs.appFqdn.value" -o tsv)
           echo "fqdn=https://${FQDN}" >> "$GITHUB_OUTPUT"
@@ -179,7 +179,7 @@ jobs:
         run: |
           FQDN=$(az deployment group create \
             --resource-group rg-agentic-prod-ea \
-            --template-file infra/main-aca-agentic-app.bicep \
+            --template-file infra/bicep/main.bicep \
             --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage=${{ needs.package-and-sbom.outputs.image_tag }} \
             --query "properties.outputs.appFqdn.value" -o tsv)
           echo "fqdn=https://${FQDN}" >> "$GITHUB_OUTPUT"

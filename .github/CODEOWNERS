@@ -1,0 +1,5 @@
+# Placeholder owner. Not a real person.
+# Replace @aoyin-enterprise/platform-owners with the enterprise platform team
+# before relying on require_code_owner_review from bootstrap-github-enterprise-repo.ps1.
+
+* @aoyin-enterprise/platform-owners

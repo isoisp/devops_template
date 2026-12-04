@@ -8,9 +8,9 @@ You are assisting engineers in an enterprise **Microsoft Azure + GitHub Agentic 
 - In GitHub Actions workflows, always authenticate via `azure/login@v2` with **OIDC Federated Credentials** (`permissions: id-token: write`), never static `AZURE_CREDENTIALS` JSON secrets.
 - Parameterize all SQL/NoSQL queries, validate untrusted input with strict schemas, and avoid shell string interpolation to ensure zero CodeQL High/Critical findings.
 
-## 2. Azure Bicep & Cloud-Native Infrastructure Standards
-- Place all infrastructure changes in `infra/*.bicep` rather than ad-hoc imperative scripts.
-- Enforce Azure CAF naming (`<res>-<workload>-<env>-<region>-<seq>`) and mandatory FinOps tags: `Environment`, `CostCenter`, `Owner`, `Workload`, and `ManagedBy`.
+## 2. Azure Bicep, Terraform & Cloud-Native Infrastructure Standards
+- Place Bicep infrastructure changes in `infra/bicep/` rather than ad-hoc imperative scripts.
+- Terraform is allowed under `infra/terraform/` as the alternative to `infra/bicep/main.bicep` for the same Container Apps stack. Use the same CAF naming (`<res>-<workload>-<env>-<region>-<seq>`), the same mandatory FinOps tags (`Environment`, `CostCenter`, `Owner`, `Workload`, and `ManagedBy`), production zone redundancy, Key Vault purge protection, and Key Vault RBAC (`purge_protection_enabled` and `rbac_authorization_enabled`). Do not put secrets in tfvars.
 - Production resources must enable `zoneRedundant: true` where supported, disable anonymous/public network exposure where Private Endpoints apply, and enable Key Vault `enablePurgeProtection: true` + `enableRbacAuthorization: true`.
 
 ## 3. Application Observability & Safe Deployment Readiness

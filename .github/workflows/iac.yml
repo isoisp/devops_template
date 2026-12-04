@@ -1,0 +1,198 @@
+# ==============================================================================
+# IaC pull-request validation (no Azure credentials, no apply) and an
+# operator preview: Bicep what-if or Terraform plan. Never applies.
+# OIDC uses GitHub variables only. Never AZURE_CREDENTIALS.
+# ==============================================================================
+name: IaC
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: plan (Terraform) or what-if (Bicep). Neither applies.
+        required: true
+        type: choice
+        options:
+          - plan
+          - what-if
+      environmentName:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+        default: staging
+      containerImage:
+        description: Container image reference used only to render the preview
+        required: true
+        type: string
+      workloadName:
+        description: Workload short name
+        required: true
+        default: agenticapi
+        type: string
+      resourceGroupName:
+        description: Existing resource group. Empty uses rg-agentic-<env>-ea.
+        required: false
+        default: ""
+        type: string
+      infrastructureSubnetId:
+        description: Existing subnet ID. Required for a prod Terraform plan (zone redundancy).
+        required: false
+        default: ""
+        type: string
+      location:
+        description: Azure region for Terraform. Empty uses the resource group region.
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Bicep and Terraform
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Bicep template
+        run: az bicep build --file infra/bicep/main.bicep
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform fmt, init, and validate
+        working-directory: infra/terraform
+        env:
+          # Placeholder so provider schema loads. Not a subscription and not a credential.
+          ARM_SUBSCRIPTION_ID: "00000000-0000-0000-0000-000000000000"
+          ARM_TENANT_ID: "00000000-0000-0000-0000-000000000000"
+          ARM_CLIENT_ID: "00000000-0000-0000-0000-000000000000"
+          ARM_USE_CLI: "false"
+          ARM_USE_OIDC: "false"
+          ARM_USE_MSI: "false"
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
+  preview:
+    name: Preview IaC
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environmentName == 'prod' && 'production' || 'staging' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (non-production)
+        if: inputs.environmentName != 'prod'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Azure Login via OIDC (production)
+        if: inputs.environmentName == 'prod'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_PROD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+
+      - name: Bicep what-if
+        if: inputs.operation == 'what-if'
+        env:
+          ENVIRONMENT_NAME: ${{ inputs.environmentName }}
+          WORKLOAD_NAME: ${{ inputs.workloadName }}
+          CONTAINER_IMAGE: ${{ inputs.containerImage }}
+          RESOURCE_GROUP_INPUT: ${{ inputs.resourceGroupName }}
+        run: |
+          set -euo pipefail
+          case "$ENVIRONMENT_NAME" in
+            prod) default_rg="rg-agentic-prod-ea" ;;
+            staging) default_rg="rg-agentic-staging-ea" ;;
+            dev) default_rg="rg-agentic-dev-ea" ;;
+            *) echo "Unsupported environmentName: $ENVIRONMENT_NAME"; exit 1 ;;
+          esac
+          rg="${RESOURCE_GROUP_INPUT:-$default_rg}"
+          if [[ -z "$rg" ]]; then rg="$default_rg"; fi
+          params=(environmentName="$ENVIRONMENT_NAME" workloadName="$WORKLOAD_NAME" containerImage="$CONTAINER_IMAGE")
+          if [[ "$ENVIRONMENT_NAME" == "prod" ]]; then
+            params+=(zoneRedundant=true minReplicas=2)
+          fi
+          az deployment group what-if \
+            --resource-group "$rg" \
+            --template-file infra/bicep/main.bicep \
+            --parameters "${params[@]}" \
+            --no-pretty-print
+
+      - name: Setup Terraform
+        if: inputs.operation == 'plan'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform plan
+        if: inputs.operation == 'plan'
+        working-directory: infra/terraform
+        env:
+          ENVIRONMENT_NAME: ${{ inputs.environmentName }}
+          WORKLOAD_NAME: ${{ inputs.workloadName }}
+          CONTAINER_IMAGE: ${{ inputs.containerImage }}
+          RESOURCE_GROUP_INPUT: ${{ inputs.resourceGroupName }}
+          INFRASTRUCTURE_SUBNET_ID: ${{ inputs.infrastructureSubnetId }}
+          LOCATION: ${{ inputs.location }}
+          TF_IN_AUTOMATION: "true"
+        run: |
+          set -euo pipefail
+          case "$ENVIRONMENT_NAME" in
+            prod) default_rg="rg-agentic-prod-ea" ;;
+            staging) default_rg="rg-agentic-staging-ea" ;;
+            dev) default_rg="rg-agentic-dev-ea" ;;
+            *) echo "Unsupported environmentName: $ENVIRONMENT_NAME"; exit 1 ;;
+          esac
+          rg="${RESOURCE_GROUP_INPUT:-$default_rg}"
+          if [[ -z "$rg" ]]; then rg="$default_rg"; fi
+          if grep -R -E --include='*.tf' 'backend[[:space:]]+"' . >/dev/null 2>&1; then
+            terraform init -input=false
+          else
+            echo "::warning title=No remote backend::Plan uses -backend=false and empty local state. Add a backend for a plan against existing state."
+            terraform init -backend=false -input=false
+          fi
+          export TF_VAR_environmentName="$ENVIRONMENT_NAME"
+          export TF_VAR_workloadName="$WORKLOAD_NAME"
+          export TF_VAR_containerImage="$CONTAINER_IMAGE"
+          export TF_VAR_resourceGroupName="$rg"
+          if [[ -n "$LOCATION" ]]; then
+            export TF_VAR_location="$LOCATION"
+          fi
+          if [[ "$ENVIRONMENT_NAME" == "prod" ]]; then
+            if [[ -z "$INFRASTRUCTURE_SUBNET_ID" ]]; then
+              echo "Prod defaults to zone redundant and requires infrastructureSubnetId."
+              exit 1
+            fi
+            export TF_VAR_zoneRedundant=true
+            export TF_VAR_minReplicas=2
+            export TF_VAR_maxReplicas=15
+            export TF_VAR_infrastructureSubnetId="$INFRASTRUCTURE_SUBNET_ID"
+          fi
+          terraform plan -input=false -out=tfplan
+          rm -f tfplan

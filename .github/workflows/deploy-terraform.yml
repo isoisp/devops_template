@@ -1,0 +1,136 @@
+# ==============================================================================
+# Terraform staging-then-production deploy for the ACA agentic stack.
+# workflow_dispatch only. Pull requests do not apply.
+# Plan is saved and applied as that plan. OIDC via azure/login@v2 variables.
+# Never AZURE_CREDENTIALS or other static secrets.
+# Production needs the staging job and the production environment approval.
+# ==============================================================================
+name: Deploy Terraform ACA
+
+on:
+  workflow_dispatch:
+    inputs:
+      containerImage:
+        description: Full container image to deploy
+        required: true
+        type: string
+      workloadName:
+        description: Workload short name
+        required: true
+        default: agenticapi
+        type: string
+      infrastructureSubnetId:
+        description: Existing subnet ID for the production environment. Required because prod is zone redundant. Not used by staging.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy-staging:
+    name: Terraform plan and apply staging
+    environment:
+      name: staging
+      url: ${{ steps.deploy.outputs.fqdn }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (Staging Federated Credential)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Plan, apply staging, and verify health
+        id: deploy
+        working-directory: infra/terraform
+        env:
+          WORKLOAD_NAME: ${{ inputs.workloadName }}
+          CONTAINER_IMAGE: ${{ inputs.containerImage }}
+          TF_IN_AUTOMATION: "true"
+        run: |
+          set -euo pipefail
+          if grep -R -E --include='*.tf' 'backend[[:space:]]+"' . >/dev/null 2>&1; then
+            terraform init -input=false
+          else
+            echo "::warning title=No remote backend::Applying with -backend=false. State stays on this runner. Add a remote backend before repeating this deploy. See infra/terraform/README.md."
+            terraform init -backend=false -input=false
+          fi
+          export TF_VAR_environmentName="staging"
+          export TF_VAR_workloadName="$WORKLOAD_NAME"
+          export TF_VAR_containerImage="$CONTAINER_IMAGE"
+          export TF_VAR_resourceGroupName="rg-agentic-staging-ea"
+          terraform plan -input=false -out=tfplan
+          terraform apply -input=false -auto-approve tfplan
+          fqdn="$(terraform output -raw appFqdn)"
+          echo "fqdn=https://${fqdn}" >> "$GITHUB_OUTPUT"
+          curl --fail --retry 5 --retry-delay 5 "https://${fqdn}/healthz"
+
+  deploy-production:
+    name: Terraform plan and apply production
+    needs: deploy-staging
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.fqdn }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (Production Federated Credential)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_PROD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Plan, apply production, and verify health
+        id: deploy
+        working-directory: infra/terraform
+        env:
+          WORKLOAD_NAME: ${{ inputs.workloadName }}
+          CONTAINER_IMAGE: ${{ inputs.containerImage }}
+          INFRASTRUCTURE_SUBNET_ID: ${{ inputs.infrastructureSubnetId }}
+          TF_IN_AUTOMATION: "true"
+        run: |
+          set -euo pipefail
+          if [[ -z "$INFRASTRUCTURE_SUBNET_ID" ]]; then
+            echo "Production is zone redundant and requires infrastructureSubnetId."
+            exit 1
+          fi
+          if grep -R -E --include='*.tf' 'backend[[:space:]]+"' . >/dev/null 2>&1; then
+            terraform init -input=false
+          else
+            echo "::warning title=No remote backend::Applying with -backend=false. State stays on this runner. Add a remote backend before repeating this deploy. See infra/terraform/README.md."
+            terraform init -backend=false -input=false
+          fi
+          export TF_VAR_environmentName="prod"
+          export TF_VAR_workloadName="$WORKLOAD_NAME"
+          export TF_VAR_containerImage="$CONTAINER_IMAGE"
+          export TF_VAR_resourceGroupName="rg-agentic-prod-ea"
+          export TF_VAR_zoneRedundant="true"
+          export TF_VAR_minReplicas="2"
+          export TF_VAR_maxReplicas="15"
+          export TF_VAR_infrastructureSubnetId="$INFRASTRUCTURE_SUBNET_ID"
+          terraform plan -input=false -out=tfplan
+          terraform apply -input=false -auto-approve tfplan
+          fqdn="$(terraform output -raw appFqdn)"
+          echo "fqdn=https://${fqdn}" >> "$GITHUB_OUTPUT"
+          curl --fail --retry 5 --retry-delay 5 "https://${fqdn}/healthz"

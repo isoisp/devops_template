@@ -77,9 +77,16 @@ $rulesetPayload = @{
             type = "required_status_checks"
             parameters = @{
                 strict_required_status_checks_policy = $true
+                # Contexts are the job names those workflows publish, not the workflow names.
+                # codeql.yml matrix job "Analyze (${{ matrix.language }})" -> the three Analyze lines.
+                # secret-scanning.yml job name "Scan for secrets".
                 required_status_checks = @(
                     @{ context = "Build & Unit Test" },
-                    @{ context = "GHAS CodeQL & SCA Gate" }
+                    @{ context = "GHAS CodeQL & SCA Gate" },
+                    @{ context = "Analyze (actions)" },
+                    @{ context = "Analyze (javascript-typescript)" },
+                    @{ context = "Analyze (python)" },
+                    @{ context = "Scan for secrets" }
                 )
             }
         }

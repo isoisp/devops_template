@@ -26,3 +26,10 @@ updates:
       interval: "weekly"
     labels:
       - "ci-cd"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/terraform"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"

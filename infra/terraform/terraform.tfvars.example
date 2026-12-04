@@ -1,0 +1,25 @@
+# Copy to terraform.tfvars for a local plan. Do not commit that copy.
+# Placeholders only: no secrets, no client secrets, no real subscription IDs.
+
+environmentName = "dev"
+workloadName    = "agenticapi"
+containerImage  = "example.azurecr.io/order-agentic-api:placeholder"
+
+# Existing resource group. This stack does not create one.
+resourceGroupName = "rg-agentic-dev-ea"
+
+# Omit location to use the resource group region (Bicep default).
+# location = "eastasia"
+
+# Dev/staging default zoneRedundant to false, so the subnet can stay null.
+# Prod defaults to zone redundant and then requires an existing subnet ID.
+# infrastructureSubnetId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.Network/virtualNetworks/vnet-example/subnets/snet-cae"
+
+# Omit minReplicas, maxReplicas, and tags to use the Bicep defaults.
+# Prod: min 2, max 15, log retention 60. Non-prod: min 0, max 3, retention 30.
+# tags = {
+#   Environment = "dev"
+#   Workload    = "agenticapi"
+#   CostCenter  = "RnD-CloudNative"
+#   ManagedBy   = "Terraform-GitHubActions"
+# }

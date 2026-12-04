@@ -1,0 +1,59 @@
+# ==============================================================================
+# Standard-change rollback for the ACA agentic app.
+# Redeploys a caller-supplied previous image through infra/bicep/main.bicep
+# (environmentName=prod) and checks /healthz. This restores the previous
+# revision of the same architecture. It does not introduce a new design,
+# a second platform, or a VM rollback path.
+# workflow_dispatch only. The production environment must approve the run.
+# OIDC via azure/login@v2 variables. Never AZURE_CREDENTIALS.
+# ==============================================================================
+name: Rollback ACA
+
+on:
+  workflow_dispatch:
+    inputs:
+      containerImage:
+        description: Previous image tag to restore (standard-change rollback, not a new architecture)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  rollback-production:
+    name: Rollback production revision
+    environment:
+      name: production
+      url: ${{ steps.rollback.outputs.fqdn }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC (Production Federated Credential)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_PROD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_PROD_SUBSCRIPTION_ID }}
+
+      - name: Redeploy previous image and verify health
+        id: rollback
+        env:
+          CONTAINER_IMAGE: ${{ inputs.containerImage }}
+        run: |
+          set -euo pipefail
+          az deployment group what-if \
+            --resource-group rg-agentic-prod-ea \
+            --template-file infra/bicep/main.bicep \
+            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE"
+
+          fqdn="$(az deployment group create \
+            --resource-group rg-agentic-prod-ea \
+            --template-file infra/bicep/main.bicep \
+            --parameters environmentName=prod zoneRedundant=true minReplicas=2 containerImage="$CONTAINER_IMAGE" \
+            --query "properties.outputs.appFqdn.value" -o tsv)"
+          echo "fqdn=https://${fqdn}" >> "$GITHUB_OUTPUT"
+          curl --fail --retry 5 --retry-delay 5 "https://${fqdn}/healthz"
