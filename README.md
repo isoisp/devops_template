@@ -1,6 +1,6 @@
 # AoYin DevOps 与 Copilot IP 样例
 
-这是一套可复用的 GitHub 与 Azure 模板，只描述 **一个 Azure Container Apps 智能体应用栈**。[Bicep](infra/bicep/main.bicep) 和 [Terraform](infra/terraform/main.tf) 创建的是同一组资源。两套里只选一套。它们不是两个环境，也不是虚拟机 `kb-platform` 那套设计。
+这是一套可复用的 GitHub 与 Azure 模板，只描述 **一个 Azure Container Apps 智能体应用栈**。[Bicep](infra/bicep/main.bicep) 和 [Terraform](infra/terraform/main.tf) 创建的是同一组资源。两套里只选一套。
 
 ## 1. 拷贝到目标仓库
 
